@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="kk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI-Әдіскер: ҚМЖ Сараптама & Талдау Жүйесі</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    
+    <!-- Mammoth.js for Word (.docx) file extraction -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+    <!-- PDF.js for PDF file extraction -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script>
+        // Set up PDF.js worker
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    </script>
+
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .fira-mono {
+            font-family: 'Fira Code', monospace;
+        }
+        @media print {
+            .no-print {
+                display: none !important;
+            }
+            .print-card {
+                box-shadow: none !important;
+                border: none !important;
+                background: white !important;
+                padding: 0 !important;
+                margin: 0 !important;
+            }
+            body {
+                background: white !important;
+                color: black !important;
+            }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            // Файл және мәтін күйлері
+            const [fileName, setFileName] = useState("");
+            const [extractedText, setExtractedText] = useState("");
+            const [activeTab, setActiveTab] = useState("file"); // "file" немесе "text"
+            const [manualText, setManualText] = useState("");
+            
+            // Баптау және жүктеу күйлері
+            const [isLoading, setIsLoading] = useState(false);
+            const [loadingPhase, setLoadingPhase] = useState("");
+            const [showResults, setShowResults] = useState(false);
+            const [errorMessage, setErrorMessage] = useState("");
+            const [expertName, setExpertName] = useState("AI-Әдіскер");
+
+            // Есептің дайын деректері (Үлгі ретінде бастапқыда бос немесе алдыңғы мысал тұрады)
+            const [reportData, setReportData] = useState(null);
+
+            // Drag and drop белсенділігі
+            const [isDragging, setIsDragging] = useState(false);
+
+            // 1. TXT файлды оқу
+            const readTxtFile = (file) => {
+                return new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => resolve(e.target.result);
+                    reader.onerror = (e) => reject(new Error("TXT файлын оқу мүмкін болмады"));
+                    reader.readAsText(file, "UTF-8");
+                });
+            };
+
+            // 2. DOCX файлды оқу (using Mammoth)
+            const readDocxFile = (file) => {
+                return new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = async (e) => {
+                        try {
+                            const arrayBuffer = e.target.result;
+                            const result = await mammoth.extractRawText({ arrayBuffer: arrayBuffer });
+                            resolve(result.value);
+                        } catch (err) {
+                            reject(new Error("DOCX файлын өңдеу сәтсіз аяқталды. Оның зақымдалмағанына көз жеткізіңіз немесе тексті қолмен қойыңыз."));
+                        }
+                    };
+                    reader.onerror = () => reject(new Error("DOCX файлын оқу қатесі"));
+                    reader.readAsArrayBuffer(file);
+                });
+            };
+
+            // 3. PDF файлды оқу (using PDF.js)
+            const readPdfFile = (file) => {
+                return new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = async (e) => {
+                        try {
+                            const arrayBuffer = e.target.result;
+                            const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                            let fullText = '';
+                            
+                            for (let i = 1; i <= pdf.numPages; i++) {
+                                const page = await pdf.getPage(i);
+                                const textContent = await page.getTextContent();
+                                const pageText = textContent.items.map(item => item.str).join(' ');
+                                fullText += pageText + '\n';
+                            }
+
+                            if (!fullText.trim()) {
+                                throw new Error("PDF құжаты бос немесе сканерленген сурет түрінде. Мәтінді қолмен көшіріп қойып көріңіз.");
+                            }
+                            resolve(fullText);
+                        } catch (err) {
+                            reject(new Error(err.message || "PDF файлын талдау мүмкін болмады."));
+                        }
+                    };
+                    reader.onerror = () => reject(new Error("PDF файлын оқу қатесі"));
+                    reader.readAsArrayBuffer(file);
+                });
+            };
+
+            // Файлды өңдеуді басқару
+            const handleFileChange = async (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                processFile(file);
+            };
+
+            const processFile = async (file) => {
+                setErrorMessage("");
+                setIsLoading(true);
+                setLoadingPhase("Файлды оқу басталды...");
+                setFileName(file.name);
+
+                try {
+                    let text = "";
+                    const extension = file.name.split('.').pop().toLowerCase();
+
+                    if (extension === 'txt') {
+                        text = await readTxtFile(file);
+                    } else if (extension === 'docx') {
+                        setLoadingPhase("Word құжаты өңделуде (Mammoth.js)...");
+                        text = await readDocxFile(file);
+                    } else if (extension === 'pdf') {
+                        setLoadingPhase("PDF парақтары оқылуда (PDF.js)...");
+                        text = await readPdfFile(file);
+                    } else {
+                        throw new Error("Қолдау көрсетілмейтін файл форматы. Тек .docx, .pdf немесе .txt форматтарын жүктеңіз.");
+                    }
+
+                    if (!text || text.trim().length < 50) {
+                        throw new Error("Файл ішінде жеткілікті мәтін табылмады. Құжаттың бос еместігіне көз жеткізіңіз.");
+                    }
+
+                    setExtractedText(text);
+                    setLoadingPhase("Файл сәтті оқылды! Енді AI талдауын бастауға болады.");
+                } catch (err) {
+                    setErrorMessage(err.message);
+                    setFileName("");
+                    setExtractedText("");
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            // Drag and Drop оқиғалары
+            const handleDragOver = (e) => {
+                e.preventDefault();
+                setIsDragging(true);
+            };
+
+            const handleDragLeave = () => {
+                setIsDragging(false);
+            };
+
+            const handleDrop = (e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                const file = e.dataTransfer.files[0];
+                if (file) {
+                    processFile(file);
+                }
+            };
+
+            // Жүктелген мәтінді Gemini AI арқылы талдау
+            const handleAnalyzeWithAI = async () => {
+                const textToAnalyze = activeTab === 'file' ? extractedText : manualText;
+
+                if (!textToAnalyze || textToAnalyze.trim().length < 50) {
+                    setErrorMessage("Талдау жасау үшін алдымен файл жүктеңіз немесе мәтінді енгізіңіз (кем дегенде 50 таңба).");
+                    return;
+                }
+
+                setIsLoading(true);
+                setErrorMessage("");
+                setLoadingPhase("AI-Әдіскер қосылуда...");
+
+                // Exponential backoff алгоритмі
+                const fetchWithRetry = async (url, options, retries = 3, delay = 1000) => {
+                    try {
+                        const response = await fetch(url, options);
+                        if (!response.ok) {
+                            if (response.status === 429 && retries > 0) {
+                                setLoadingPhase(`Сервер бос емес. Қайта әрекет жасалуда (${4 - retries}-мүмкіндік)...`);
+                                await new Promise(res => setTimeout(res, delay));
+                                return fetchWithRetry(url, options, retries - 1, delay * 2);
+                            }
+                            throw new Error(`Сервер қатесі: ${response.status}`);
+                        }
+                        return response;
+                    } catch (err) {
+                        if (retries > 0) {
+                            await new Promise(res => setTimeout(res, delay));
+                            return fetchWithRetry(url, options, retries - 1, delay * 2);
+                        }
+                        throw err;
+                    }
+                };
+
+                try {
+                    setLoadingPhase("Сабақ жоспары сканерленуде және құрылымдалуда...");
+                    
+                    const systemPrompt = `Сіз - Қазақстан Республикасының білім беру стандарттары (МЖМБС) және Ұлттық білім беру академиясының әдістемелік нұсқаулықтары бойынша жоғары санатты Әдіскерсіз.
+Сіздің мақсатыңыз - ұсынылған қысқа мерзімді сабақ жоспарын (ҚМЖ) мұқият оқып шығып, берілген ресми әдістемелік есеп құрылымы бойынша қазақ тілінде терең педагогикалық сараптама жасау.
+
+Талдау кезінде келесі маңызды аспектілерді ескеріңіз:
+1. Мәліметтерді табу: Мәтіннен мұғалімнің аты-жөнін, сабақ тақырыбын, бөлімін, сыныбын экстракциялаңыз. Табылмаса, мәтінге сәйкес болжаңыз немесе "Анықталмады" деп жазыңыз.
+2. Бағалау бағаны (әрқайсысы 10 ұпайдан максималды):
+   - Бөлім және сабақ тақырыбы
+   - SMART форматындағы сабақ мақсаты (Мақсат нақты, өлшемді, қолжетімді, шынайы, уақыты белгіленген болуын тексеріңіз. Түсінеді, біледі деген өлшенбейтін етістіктер болса төмен баға беріңіз)
+   - Белсенді оқыту әдістері (топтық, жұптық, зерттеу, автобус аялдамасы т.б.)
+   - Ерекше білім беруді қажет ететін (ЕББҚ/SEN) балаларды қолдау (дифференциациялау жоспары бар ма?)
+   - Сандық АКТ немесе ИИ-ресурстар (LearningApps, Kahoot, ИИ құралдары т.б.)
+   - Оқу бағдарламаларына сәйкестік және бағалау (дескрипторлар, өзін-өзі бағалау т.б.)
+   - Тапсырмалардың Блум деңгейлеріне сәйкестігі (қарапайымнан күрделіге)
+   - Функционалдық сауаттылықты дамыту (теорияны өмірмен байланыстыру)
+3. Сабақтың күшті жақтарын (Strengths) жинақтап, мазмұнды жазыңыз.
+4. Нақты әдістемелік ұсыныстар:
+   - SMART мақсаты бойынша: ҚМЖ-дағы мақсатты тауып "was" өрісіне, ал оның мінсіз SMART форматындағы қазақша нұсқасын "became" өрісіне жазыңыз.
+   - ЕББҚ/SEN бойынша: Қолдауды қажет ететін оқушыға (lowLevel) және қабілеті жоғары дарынды оқушыға (highLevel) сабақ аясында беретін нақты бейімделген тапсырмаларды немесе шаблондарды сипаттаңыз.
+   - Функционалдық сауаттылық бойынша: Тақырыпты экологиялық, өмірлік немесе қаржылық сауаттылықпен байланыстыратын 1 проблемалық сұрақ (question) құрастырыңыз.
+
+Жауапты ТЕК қана ресми түрде бекітілген JSON форматында қайтарыңыз. Мәтіннің бәрі тек қазақ тілінде жазылуы тиіс. JSON-нан тыс ешқандай басқа сөз немесе түсіндірме қоспаңыз.`;
+
+                    const userQuery = `Сабақ жоспары мәтіні:\n\n${textToAnalyze}`;
+                    
+                    const apiKey = ""; // Canvas runtime handles key injection if left empty
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+                    // JSON схемасы
+                    const jsonSchema = {
+                        type: "OBJECT",
+                        properties: {
+                            lessonTitle: { type: "STRING" },
+                            sectionName: { type: "STRING" },
+                            teacherName: { type: "STRING" },
+                            grade: { type: "STRING" },
+                            overallScore: { type: "INTEGER" },
+                            recommendedLevel: { type: "STRING" }, // "Жоғары", "Орташа" немесе "Жетілдіру керек"
+                            criteria: {
+                                type: "ARRAY",
+                                items: {
+                                    type: "OBJECT",
+                                    properties: {
+                                        id: { type: "INTEGER" },
+                                        name: { type: "STRING" },
+                                        status: { type: "STRING" }, // "✓ Сәйкес келеді" немесе "✗ Сәйкес келмейді"
+                                        score: { type: "INTEGER" },
+                                        comment: { type: "STRING" }
+                                    },
+                                    required: ["id", "name", "status", "score", "comment"]
+                                }
+                            },
+                            strengths: { type: "STRING" },
+                            recommendations: {
+                                type: "OBJECT",
+                                properties: {
+                                    smart: {
+                                        type: "OBJECT",
+                                        properties: {
+                                            was: { type: "STRING" },
+                                            became: { type: "STRING" }
+                                        },
+                                        required: ["was", "became"]
+                                    },
+                                    sen: {
+                                        type: "OBJECT",
+                                        properties: {
+                                            text: { type: "STRING" },
+                                            lowLevel: { type: "STRING" },
+                                            highLevel: { type: "STRING" }
+                                        },
+                                        required: ["text", "lowLevel", "highLevel"]
+                                    },
+                                    literacy: {
+                                        type: "OBJECT",
+                                        properties: {
+                                            question: { type: "STRING" }
+                                        },
+                                        required: ["question"]
+                                    }
+                                },
+                                required: ["smart", "sen", "literacy"]
+                            }
+                        },
+                        required: ["lessonTitle", "sectionName", "teacherName", "grade", "overallScore", "recommendedLevel", "criteria", "strengths", "recommendations"]
+                    };
+
+                    const payload = {
+                        contents: [{ parts: [{ text: userQuery }] }],
+                        generationConfig: {
+                            responseMimeType: "application/json",
+                            responseSchema: jsonSchema
+                        },
+                        systemInstruction: {
+                            parts: [{ text: systemPrompt }]
+                        }
+                    };
+
+                    const response = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const result = await response.json();
+                    const candidate = result.candidates?.[0];
+
+                    if (candidate && candidate.content?.parts?.[0]?.text) {
+                        const jsonText = candidate.content.parts[0].text;
+                        const parsedData = JSON.parse(jsonText);
+                        
+                        // ID-лердің дұрыс реті мен критерийлердің толық болуын бақылау
+                        const standardCriteriaNames = [
+                            "Бөлім және сабақ тақырыбы",
+                            "SMART форматындағы сабақ мақсаты",
+                            "Белсенді оқыту әдістері",
+                            "Ерекше білім беруді қажет ететін (ЕББҚ) балаларды қолдау",
+                            "Сандық АКТ немесе ИИ-ресурстар",
+                            "Оқу бағдарламаларына сәйкестік және бағалау",
+                            "Тапсырмалардың Блум деңгейлеріне сәйкестігі",
+                            "Функционалдық сауаттылықты дамыту"
+                        ];
+
+                        // Егер AI критерий атауларын сәл басқаша қайтарса, стандартты атауларын сақтаймыз
+                        if (parsedData.criteria && parsedData.criteria.length === 8) {
+                            parsedData.criteria = parsedData.criteria.map((c, i) => ({
+                                ...c,
+                                id: i + 1,
+                                name: standardCriteriaNames[i]
+                            }));
+                        }
+
+                        setReportData(parsedData);
+                        setShowResults(true);
+                    } else {
+                        throw new Error("AI серверінен жарамды әдістемелік деректер алынбады. Қайта көріңіз.");
+                    }
+
+                } catch (err) {
+                    console.error(err);
+                    setErrorMessage(`Сараптама жасау сәтсіз аяқталды: ${err.message}. Қайтадан "AI Әдістемелік есеп жасау" батырмасын басып көріңіз.`);
+                } finally {
+                    setIsLoading(false);
+                    setLoadingPhase("");
+                }
+            };
+
+            // Критерий бағаларын қолмен түзету мүмкіндігі (интерактивті реттеу)
+            const updateCriterion = (index, field, value) => {
+                if (!reportData) return;
+                const updatedCriteria = [...reportData.criteria];
+                updatedCriteria[index][field] = value;
+                
+                if (field === 'score') {
+                    const scoreVal = Math.min(10, Math.max(0, parseInt(value) || 0));
+                    updatedCriteria[index].score = scoreVal;
+                    updatedCriteria[index].status = scoreVal >= 8 ? "✓ Сәйкес келеді" : "✗ Сәйкес келмейді";
+                }
+
+                // Жалпы бағаны автоматты түрде қайта есептеу
+                const totalSum = updatedCriteria.reduce((sum, item) => sum + item.score, 0);
+                const percent = Math.round((totalSum / 80) * 100);
+                let level = "Жетілдіру керек";
+                if (percent >= 85) level = "Жоғары";
+                else if (percent >= 65) level = "Орташа";
+
+                setReportData(prev => ({
+                    ...prev,
+                    criteria: updatedCriteria,
+                    overallScore: percent,
+                    recommendedLevel: level
+                }));
+            };
+
+            // Дайын есепті Markdown форматына көшіру
+            const handleCopyMarkdown = () => {
+                if (!reportData) return;
+                
+                let md = `## МЕТОДИЧЕСКИЙ ОТЧЕТ ПО ОЦЕНКЕ ПОУРОЧНОГО ПЛАНА (ҚАЗАҚ ТІЛІНДЕ)\n`;
+                md += `**Система цифровой методической поддержки: Анализ & Качество**\n`;
+                md += `*Сгенерировано автоматически AI-Методистом на основе поурочного плана уроков.*\n\n`;
+                md += `### 1. Жалпы мәліметтер және түйін\n`;
+                md += `| Параметр | Мәні |\n`;
+                md += `| --- | --- |\n`;
+                md += `| Сабақ жоспарының атауы | ${reportData.lessonTitle || "—"} |\n`;
+                md += `| Бөлім | ${reportData.sectionName || "—"} |\n`;
+                md += `| Ұсынылатын деңгей | ${reportData.recommendedLevel} |\n`;
+                md += `| Жалпы бағалау | ${reportData.overallScore}% |\n`;
+                md += `| Автор (Мұғалім) | ${reportData.teacherName || "—"} |\n`;
+                md += `| Сарапшы | ${expertName} |\n`;
+                md += `| Сараптама күні | ${new Date().toLocaleDateString('kk-KZ')} |\n\n`;
+
+                md += `### 2. Сабақ стандарттарына сәйкестікті тексеру нәтижелері\n`;
+                md += `| Критерий / Стандарт | Мәртебесі | Бағасы | Сарапшы түсініктемесі |\n`;
+                md += `| --- | --- | --- | --- |\n`;
+                reportData.criteria.forEach(c => {
+                    md += `| ${c.name} | ${c.status} | ${c.score}/10 | ${c.comment} |\n`;
+                });
+                
+                md += `\n### 3. Әдістемелік ұсыныстар мен жақсарту жолдары\n`;
+                md += `#### Күшті жақтары:\n${reportData.strengths}\n\n`;
+                md += `#### Жақсарту бойынша ұсыныстар:\n`;
+                md += `* **SMART мақсаттар:**\n`;
+                md += `  - *Болды (Was):* ${reportData.recommendations.smart.was}\n`;
+                md += `  - *Жаңа нұсқа (Became):* ${reportData.recommendations.smart.became}\n\n`;
+                md += `* **ЕББҚ қолдау (Дифференциация):**\n`;
+                md += `  - *Жалпы:* ${reportData.recommendations.sen.text}\n`;
+                md += `  - *Қолдауды қажет ететіндерге:* ${reportData.recommendations.sen.lowLevel}\n`;
+                md += `  - *Дарынды оқушыларға:* ${reportData.recommendations.sen.highLevel}\n\n`;
+                md += `* **Функционалдық сауаттылық:**\n`;
+                md += `  - *Ұсынылатын сұрақ:* ${reportData.recommendations.literacy.question}\n`;
+
+                // Copy using legacy support to ensure safety in iframe environment
+                const textarea = document.createElement("textarea");
+                textarea.value = md;
+                document.body.appendChild(textarea);
+                textarea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textarea);
+
+                alert("Әдістемелік есеп мәтіні алмасу буферіне Markdown форматында көшірілді!");
+            };
+
+            return (
+                <div class="min-h-screen flex flex-col bg-slate-50">
+                    {/* Төбе жақтағы навигация / Бас тақырып */}
+                    <header class="bg-gradient-to-r from-emerald-800 to-teal-950 text-white shadow-md py-5 px-6 no-print">
+                        <div class="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
+                            <div class="flex items-center gap-3">
+                                <div class="bg-emerald-500/20 p-2.5 rounded-xl text-emerald-300 text-3xl">
+                                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                </div>
+                                <div>
+                                    <h1 class="text-xl font-black tracking-tight">AI-ӘДІСКЕР</h1>
+                                    <p class="text-xs text-emerald-200">ҚМЖ Талдау Генераторы & Әдістемелік Сараптама Жүйесі</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <span class="bg-teal-700/50 text-teal-100 text-xs px-3.5 py-2 rounded-full border border-teal-500/20 font-semibold">
+                                    <i class="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i> МЖМБС Стандарттары
+                                </span>
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* Негізгі блок */}
+                    <main class="flex-grow max-w-7xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        
+                        {/* Сол жақ: Файлды жүктеу және мәтін басқару (no-print) */}
+                        <section class="lg:col-span-5 flex flex-col gap-5 no-print">
+                            <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                                <div class="flex justify-between items-center mb-4">
+                                    <h2 class="text-md font-bold text-slate-800 flex items-center gap-2">
+                                        <i class="fa-solid fa-file-circle-plus text-emerald-600 text-lg"></i> ҚМЖ Жүктеу
+                                    </h2>
+                                    {/* Таб ауыстырғыш */}
+                                    <div class="flex bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+                                        <button 
+                                            onClick={() => setActiveTab("file")}
+                                            class={`px-3 py-1.5 rounded-md transition-all ${activeTab === 'file' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                        >
+                                            Файл жүктеу
+                                        </button>
+                                        <button 
+                                            onClick={() => setActiveTab("text")}
+                                            class={`px-3 py-1.5 rounded-md transition-all ${activeTab === 'text' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                        >
+                                            Мәтінді қою
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {errorMessage && (
+                                    <div class="mb-4 p-3.5 bg-rose-50 border-l-4 border-rose-500 text-rose-800 rounded-r-xl text-xs flex items-start gap-2.5">
+                                        <i class="fa-solid fa-circle-exclamation mt-0.5 text-rose-600"></i>
+                                        <div>
+                                            <p class="font-bold">Қате орын алды:</p>
+                                            <p>{errorMessage}</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {activeTab === 'file' ? (
+                                    /* Файл жүктеу аймағы */
+                                    <div class="space-y-4">
+                                        <div 
+                                            onDragOver={handleDragOver}
+                                            onDragLeave={handleDragLeave}
+                                            onDrop={handleDrop}
+                                            class={`border-2 border-dashed rounded-2xl p-6 text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[180px] ${isDragging ? 'border-emerald-500 bg-emerald-50/50' : 'border-slate-300 hover:border-emerald-400 bg-slate-50/50'}`}
+                                            onClick={() => document.getElementById('fileInput').click()}
+                                        >
+                                            <input 
+                                                id="fileInput"
+                                                type="file" 
+                                                accept=".docx,.pdf,.txt"
+                                                onChange={handleFileChange}
+                                                class="hidden"
+                                            />
+                                            <div class="w-14 h-14 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center text-2xl mb-3 shadow-inner">
+                                                <i class="fa-solid fa-cloud-arrow-up"></i>
+                                            </div>
+                                            <h3 class="text-sm font-bold text-slate-800 mb-1">Файлды осында сүйреңіз немесе басыңыз</h3>
+                                            <p class="text-[11px] text-slate-400">Қолдау көрсетілетін форматтар: Word (.docx), PDF (.pdf), Текст (.txt)</p>
+                                        </div>
+
+                                        {fileName && (
+                                            <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+                                                <div class="flex items-center gap-2.5 overflow-hidden">
+                                                    <div class="text-emerald-700 text-lg flex-shrink-0">
+                                                        <i class="fa-solid fa-file-invoice"></i>
+                                                    </div>
+                                                    <div class="overflow-hidden">
+                                                        <p class="text-xs font-bold text-slate-800 truncate">{fileName}</p>
+                                                        <p class="text-[10px] text-emerald-600 font-semibold">Файл жүктелді, талдауға дайын</p>
+                                                    </div>
+                                                </div>
+                                                <button 
+                                                    onClick={() => {setFileName(""); setExtractedText("");}}
+                                                    class="text-slate-400 hover:text-rose-600 text-sm p-1"
+                                                >
+                                                    <i class="fa-solid fa-trash"></i>
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    /* Мәтінді қолмен кірістіру аймағы */
+                                    <div class="space-y-3">
+                                        <label class="block text-xs font-bold text-slate-600">ҚМЖ мәтінін осында қойыңыз:</label>
+                                        <textarea 
+                                            rows="10"
+                                            value={manualText}
+                                            onChange={(e) => setManualText(e.target.value)}
+                                            class="w-full text-xs fira-mono border border-slate-300 rounded-xl p-3 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50 text-slate-700 resize-none"
+                                            placeholder="Сабақ тақырыбын, мақсатын, кезеңдерін, АКТ және бағалау сияқты сабақ барысы мәтінін осында жазыңыз немесе көшіріп қойыңыз..."
+                                        ></textarea>
+                                    </div>
+                                )}
+
+                                {/* Талдау бастау батырмасы */}
+                                <button 
+                                    onClick={handleAnalyzeWithAI} 
+                                    disabled={isLoading || (activeTab === 'file' ? !extractedText : !manualText)}
+                                    class="w-full mt-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-sm flex items-center justify-center gap-2"
+                                >
+                                    {isLoading ? (
+                                        <>
+                                            <span class="animate-spin inline-block w-5 h-5 border-2 border-white border-t-transparent rounded-full"></span>
+                                            {loadingPhase}
+                                        </>
+                                    ) : (
+                                        <>
+                                            <i class="fa-solid fa-brain"></i> AI Әдістемелік есеп жасау
+                                        </>
+                                    )}
+                                </button>
+                            </div>
+
+                            {/* Экстракцияланған мәтінді алдын ала қарау (Қосымша) */}
+                            {extractedText && activeTab === 'file' && (
+                                <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80">
+                                    <details class="group">
+                                        <summary class="list-none flex justify-between items-center font-bold text-xs text-slate-600 cursor-pointer select-none">
+                                            <span><i class="fa-solid fa-eye mr-1.5 text-emerald-600"></i> Жүктелген файл мәтінін қарау</span>
+                                            <span class="transition-transform group-open:rotate-180"><i class="fa-solid fa-chevron-down"></i></span>
+                                        </summary>
+                                        <div class="mt-3 max-h-[250px] overflow-y-auto p-3 bg-slate-50 rounded-xl border border-slate-100 text-[10px] fira-mono text-slate-600 leading-relaxed whitespace-pre-wrap">
+                                            {extractedText}
+                                        </div>
+                                    </details>
+                                </div>
+                            )}
+                        </section>
+
+                        {/* Оң жақ: Талдау нәтижесі (Әдістемелік Есеп) */}
+                        <section class="lg:col-span-7 flex flex-col gap-6">
+                            
+                            {/* Бос кездегі хабарлама (Күту режимі) */}
+                            {!showResults && (
+                                <div class="bg-white p-12 rounded-2xl shadow-sm border border-slate-200/80 text-center flex flex-col items-center justify-center min-h-[500px]">
+                                    <div class="w-20 h-20 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center text-3xl mb-5 shadow-inner">
+                                        <i class="fa-solid fa-file-shield animate-pulse"></i>
+                                    </div>
+                                    <h3 class="text-lg font-bold text-slate-800 mb-2">Сараптама есебі әлі дайын емес</h3>
+                                    <p class="text-xs text-slate-500 max-w-sm mb-6 leading-relaxed">
+                                        Сол жақтан кез келген ҚМЖ файлын жүктеңіз немесе мәтінді қойып, "AI Әдістемелік есеп жасау" батырмасын басыңыз.
+                                    </p>
+                                    <div class="w-full max-w-xs border-t border-slate-100 pt-5 text-left text-[11px] text-slate-400 space-y-2">
+                                        <p><i class="fa-solid fa-info-circle mr-1 text-emerald-500"></i> Құжатты оқып, мұғалім есімін, тақырыбын және сыныбын AI автоматты түрде тауып алады.</p>
+                                        <p><i class="fa-solid fa-info-circle mr-1 text-emerald-500"></i> МЖМБС стандарттарына сай әдістемелік есеп шығарылады.</p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Нәтижелер блогы */}
+                            {showResults && reportData && (
+                                <div class="print-card bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200/80 relative">
+                                    
+                                    {/* Әрекеттер панелі (Тек экранда көрінеді) */}
+                                    <div class="flex flex-wrap items-center justify-between gap-3 mb-6 pb-5 border-b border-slate-100 no-print">
+                                        <div class="flex items-center gap-2">
+                                            <span class="w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
+                                            <span class="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-100">AI Сараптама аяқталды</span>
+                                        </div>
+                                        <div class="flex gap-2">
+                                            <button 
+                                                onClick={handleCopyMarkdown}
+                                                class="text-xs font-semibold text-slate-600 hover:text-slate-900 px-3 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl flex items-center gap-1.5 transition-all"
+                                                title="Мәтінді Markdown ретінде көшіру"
+                                            >
+                                                <i class="fa-solid fa-copy"></i> Көшіру
+                                            </button>
+                                            <button 
+                                                onClick={() => window.print()}
+                                                class="text-xs font-bold text-white bg-slate-900 hover:bg-slate-950 px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
+                                            >
+                                                <i class="fa-solid fa-print"></i> Басып шығару / PDF
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* ЕСЕПТІҢ ТАҚЫРЫБЫ */}
+                                    <div class="text-center mb-8">
+                                        <h2 class="text-md md:text-lg font-black text-slate-900 uppercase tracking-tight">
+                                            САБАҚ ЖОСПАРЫН БАҒАЛАУ ЖӨНІНДЕГІ ӘДІСТЕМЕЛІК ЕСЕП
+                                        </h2>
+                                        <p class="text-xs text-slate-500 font-semibold mt-1">
+                                            Система цифровой методической поддержки: Анализ & Качество
+                                        </p>
+                                        <p class="text-[10px] text-slate-400 italic mt-0.5">
+                                            ҚМЖ негізінде AI-Әдіскер тарапынан автоматты түрде жасалған.
+                                        </p>
+                                    </div>
+
+                                    {/* 1. БӨЛІМ: ЖАЛПЫ МӘЛІМЕТТЕР */}
+                                    <div class="mb-8">
+                                        <h3 class="text-xs font-black text-slate-900 uppercase border-b-2 border-slate-900 pb-1 mb-3 flex items-center gap-2">
+                                            <span class="bg-slate-900 text-white w-5 h-5 inline-flex items-center justify-center text-[10px] rounded-sm">1</span>
+                                            Общие сведения и резюме / Жалпы мәліметтер және түйін
+                                        </h3>
+                                        <div class="overflow-x-auto">
+                                            <table class="w-full text-left text-xs border-collapse border border-slate-300">
+                                                <thead>
+                                                    <tr class="bg-slate-50 text-slate-700">
+                                                        <th class="border border-slate-300 p-2.5 font-bold w-1/3">Параметр (Параметр)</th>
+                                                        <th class="border border-slate-300 p-2.5 font-bold">Значение (Мәні)</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <tr>
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Название плана урока (Сабақ тақырыбы)</td>
+                                                        <td class="border border-slate-300 p-2.5 font-bold text-slate-900">
+                                                            <input 
+                                                                type="text" 
+                                                                value={reportData.lessonTitle} 
+                                                                onChange={(e) => setReportData({...reportData, lessonTitle: e.target.value})}
+                                                                class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 font-bold text-slate-950 no-print"
+                                                            />
+                                                            <span class="print-only hidden">{reportData.lessonTitle}</span>
+                                                        </td>
+                                                    </tr>
+                                                    <tr class="bg-slate-50/50">
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Раздел (Пән бөлімі)</td>
+                                                        <td class="border border-slate-300 p-2.5 text-slate-800">
+                                                            <input 
+                                                                type="text" 
+                                                                value={reportData.sectionName} 
+                                                                onChange={(e) => setReportData({...reportData, sectionName: e.target.value})}
+                                                                class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-800 no-print"
+                                                            />
+                                                            <span class="print-only hidden">{reportData.sectionName}</span>
+                                                        </td>
+                                                    </tr>
+                                                    <tr>
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Рекомендуемый уровень (Ұсынылатын деңгей)</td>
+                                                        <td class="border border-slate-300 p-2.5">
+                                                            <span class={`font-bold px-2.5 py-0.5 rounded text-[10px] ${reportData.recommendedLevel === 'Жоғары' ? 'bg-emerald-100 text-emerald-800' : reportData.recommendedLevel === 'Орташа' ? 'bg-blue-100 text-blue-800' : 'bg-rose-100 text-rose-800'}`}>
+                                                                {reportData.recommendedLevel}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                    <tr class="bg-slate-50/50">
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Общая оценка (Жалпы бағалау)</td>
+                                                        <td class="border border-slate-300 p-2.5 font-extrabold text-emerald-700 text-sm">{reportData.overallScore}%</td>
+                                                    </tr>
+                                                    <tr>
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Автор плана / Учитель (Мұғалім)</td>
+                                                        <td class="border border-slate-300 p-2.5 text-slate-800">
+                                                            <input 
+                                                                type="text" 
+                                                                value={reportData.teacherName} 
+                                                                onChange={(e) => setReportData({...reportData, teacherName: e.target.value})}
+                                                                class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-800 no-print"
+                                                            />
+                                                            <span class="print-only hidden">{reportData.teacherName}</span>
+                                                        </td>
+                                                    </tr>
+                                                    <tr class="bg-slate-50/50">
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Класс (Сынып)</td>
+                                                        <td class="border border-slate-300 p-2.5 text-slate-800">
+                                                            <input 
+                                                                type="text" 
+                                                                value={reportData.grade} 
+                                                                onChange={(e) => setReportData({...reportData, grade: e.target.value})}
+                                                                class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-800 no-print"
+                                                            />
+                                                            <span class="print-only hidden">{reportData.grade}</span>
+                                                        </td>
+                                                    </tr>
+                                                    <tr>
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Эксперт (Сарапшы)</td>
+                                                        <td class="border border-slate-300 p-2.5 text-slate-800">{expertName}</td>
+                                                    </tr>
+                                                    <tr class="bg-slate-50/50">
+                                                        <td class="border border-slate-300 p-2.5 font-semibold text-slate-600">Дата экспертизы (Сараптама күні)</td>
+                                                        <td class="border border-slate-300 p-2.5 text-slate-800">{new Date().toLocaleDateString('kk-KZ')}</td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    {/* 2. БӨЛІМ: СТАНДАРТТАРҒА СӘЙКЕСТІК */}
+                                    <div class="mb-8">
+                                        <h3 class="text-xs font-black text-slate-900 uppercase border-b-2 border-slate-900 pb-1 mb-3 flex items-center gap-2">
+                                            <span class="bg-slate-900 text-white w-5 h-5 inline-flex items-center justify-center text-[10px] rounded-sm">2</span>
+                                            Результаты проверки на соответствие стандартам урока
+                                        </h3>
+                                        
+                                        <div class="overflow-x-auto">
+                                            <table class="w-full text-left text-[11px] border-collapse border border-slate-300">
+                                                <thead>
+                                                    <tr class="bg-slate-50 text-slate-700">
+                                                        <th class="border border-slate-300 p-2 font-bold w-5/12">Критерий / Стандарт (Критерийлер)</th>
+                                                        <th class="border border-slate-300 p-2 font-bold text-center w-2/12">Статус (Мәртебесі)</th>
+                                                        <th class="border border-slate-300 p-2 font-bold text-center w-1/12">Оценка (Баға)</th>
+                                                        <th class="border border-slate-300 p-2 font-bold w-4/12">Комментарий эксперта (Түсініктеме)</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {reportData.criteria.map((item, index) => (
+                                                        <tr key={item.id} class="hover:bg-slate-50/50">
+                                                            <td class="border border-slate-300 p-2 font-semibold text-slate-800">
+                                                                {item.name}
+                                                            </td>
+                                                            <td class="border border-slate-300 p-2 text-center whitespace-nowrap">
+                                                                <span class={`font-bold ${item.status.includes('✓') ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                                                    {item.status}
+                                                                </span>
+                                                            </td>
+                                                            <td class="border border-slate-300 p-2 text-center">
+                                                                <input 
+                                                                    type="number" 
+                                                                    min="0" 
+                                                                    max="10"
+                                                                    value={item.score}
+                                                                    onChange={(e) => updateCriterion(index, 'score', e.target.value)}
+                                                                    class="w-10 text-center border border-transparent hover:border-slate-300 focus:border-emerald-500 rounded font-bold p-0.5 no-print"
+                                                                />
+                                                                <span class="print-only hidden font-bold">{item.score}</span> / 10
+                                                            </td>
+                                                            <td class="border border-slate-300 p-2 text-slate-600">
+                                                                <textarea
+                                                                    rows="3"
+                                                                    value={item.comment}
+                                                                    onChange={(e) => updateCriterion(index, 'comment', e.target.value)}
+                                                                    class="w-full bg-transparent border border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white rounded p-1 resize-y no-print"
+                                                                ></textarea>
+                                                                <span class="print-only hidden">{item.comment}</span>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    {/* 3. БӨЛІМ: ӘДІСТЕМЕЛІК ҰСЫНЫСТАР МЕН ЖАҚСАРТУ ЖОЛДАРЫ */}
+                                    <div>
+                                        <h3 class="text-xs font-black text-slate-900 uppercase border-b-2 border-slate-900 pb-1 mb-4 flex items-center gap-2">
+                                            <span class="bg-slate-900 text-white w-5 h-5 inline-flex items-center justify-center text-[10px] rounded-sm">3</span>
+                                            Методические рекомендации и варианты улучшения / Әдістемелік ұсыныстар
+                                        </h3>
+
+                                        <div class="space-y-5 text-xs">
+                                            {/* Сильные стороны */}
+                                            <div class="bg-emerald-50/50 p-4 rounded-xl border border-emerald-100">
+                                                <h4 class="font-black text-emerald-900 mb-2 flex items-center gap-2 text-[11px] uppercase">
+                                                    <i class="fa-solid fa-circle-check text-emerald-600"></i> Сильные стороны (Күшті тұстары):
+                                                </h4>
+                                                <textarea
+                                                    rows="3"
+                                                    value={reportData.strengths}
+                                                    onChange={(e) => setReportData({...reportData, strengths: e.target.value})}
+                                                    class="w-full bg-transparent border border-transparent hover:border-emerald-300 focus:border-emerald-500 focus:bg-white rounded p-1 leading-relaxed text-slate-700 no-print"
+                                                ></textarea>
+                                                <p class="print-only hidden text-slate-700 leading-relaxed">{reportData.strengths}</p>
+                                            </div>
+
+                                            {/* Рекомендации по улучшению */}
+                                            <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                                                <h4 class="font-black text-slate-900 mb-3 flex items-center gap-2 text-[11px] uppercase">
+                                                    <i class="fa-solid fa-circle-exclamation text-amber-500"></i> Рекомендации по улучшению (Ұсыныстар):
+                                                </h4>
+                                                
+                                                <div class="space-y-4">
+                                                    {/* SMART Мақсаттар */}
+                                                    <div>
+                                                        <span class="inline-block bg-teal-100 text-teal-900 text-[10px] px-2 py-0.5 rounded font-bold mb-1.5 uppercase">Цели SMART (SMART Мақсаттарды түзету):</span>
+                                                        <div class="space-y-2">
+                                                            <div class="pl-3 border-l-2 border-slate-300">
+                                                                <span class="text-slate-400 font-bold mr-1">Было (Болды):</span>
+                                                                <input 
+                                                                    type="text" 
+                                                                    value={reportData.recommendations.smart.was} 
+                                                                    onChange={(e) => {
+                                                                        const recs = {...reportData.recommendations};
+                                                                        recs.smart.was = e.target.value;
+                                                                        setReportData({...reportData, recommendations: recs});
+                                                                    }}
+                                                                    class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 italic text-slate-500 no-print"
+                                                                />
+                                                                <span class="print-only hidden italic text-slate-500">{reportData.recommendations.smart.was}</span>
+                                                            </div>
+                                                            <div class="pl-3 border-l-2 border-emerald-500">
+                                                                <span class="text-emerald-700 font-bold mr-1">Стало (Жаңа нұсқа):</span>
+                                                                <textarea
+                                                                    rows="2"
+                                                                    value={reportData.recommendations.smart.became}
+                                                                    onChange={(e) => {
+                                                                        const recs = {...reportData.recommendations};
+                                                                        recs.smart.became = e.target.value;
+                                                                        setReportData({...reportData, recommendations: recs});
+                                                                    }}
+                                                                    class="w-full bg-transparent border-b border-transparent hover:border-emerald-300 focus:border-emerald-500 focus:bg-white p-0.5 font-bold text-slate-800 no-print"
+                                                                ></textarea>
+                                                                <span class="print-only hidden font-bold text-slate-800">{reportData.recommendations.smart.became}</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* ЕББҚ Қолдау */}
+                                                    <div>
+                                                        <span class="inline-block bg-teal-100 text-teal-900 text-[10px] px-2 py-0.5 rounded font-bold mb-1.5 uppercase">Поддержка ООП/SEN (ЕББҚ / Дифференциация):</span>
+                                                        <div class="space-y-2">
+                                                            <input 
+                                                                type="text" 
+                                                                value={reportData.recommendations.sen.text} 
+                                                                onChange={(e) => {
+                                                                    const recs = {...reportData.recommendations};
+                                                                    recs.sen.text = e.target.value;
+                                                                    setReportData({...reportData, recommendations: recs});
+                                                                }}
+                                                                class="w-full bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-600 font-medium no-print"
+                                                            />
+                                                            <span class="print-only hidden text-slate-600">{reportData.recommendations.sen.text}</span>
+                                                            <ul class="list-disc pl-5 space-y-1 text-slate-700">
+                                                                <li>
+                                                                    <strong>Қолдауды қажет ететін оқушыға (Трудности):</strong>
+                                                                    <textarea
+                                                                        rows="2"
+                                                                        value={reportData.recommendations.sen.lowLevel}
+                                                                        onChange={(e) => {
+                                                                            const recs = {...reportData.recommendations};
+                                                                            recs.sen.lowLevel = e.target.value;
+                                                                            setReportData({...reportData, recommendations: recs});
+                                                                        }}
+                                                                        class="w-full bg-transparent border-b border-transparent hover:border-emerald-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-600 no-print mt-1"
+                                                                    ></textarea>
+                                                                    <span class="print-only hidden text-slate-600">{reportData.recommendations.sen.lowLevel}</span>
+                                                                </li>
+                                                                <li>
+                                                                    <strong>Қабілеті жоғары дарынды оқушыға (Одаренные):</strong>
+                                                                    <textarea
+                                                                        rows="2"
+                                                                        value={reportData.recommendations.sen.highLevel}
+                                                                        onChange={(e) => {
+                                                                            const recs = {...reportData.recommendations};
+                                                                            recs.sen.highLevel = e.target.value;
+                                                                            setReportData({...reportData, recommendations: recs});
+                                                                        }}
+                                                                        class="w-full bg-transparent border-b border-transparent hover:border-emerald-300 focus:border-emerald-500 focus:bg-white p-0.5 text-slate-600 no-print mt-1"
+                                                                    ></textarea>
+                                                                    <span class="print-only hidden text-slate-600">{reportData.recommendations.sen.highLevel}</span>
+                                                                </li>
+                                                            </ul>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Функционалдық сауаттылық */}
+                                                    <div>
+                                                        <span class="inline-block bg-teal-100 text-teal-900 text-[10px] px-2 py-0.5 rounded font-bold mb-1.5 uppercase">Функциональная грамотность (Функционалдық сауаттылық сұрағы):</span>
+                                                        <textarea
+                                                            rows="2"
+                                                            value={reportData.recommendations.literacy.question}
+                                                            onChange={(e) => {
+                                                                const recs = {...reportData.recommendations};
+                                                                recs.literacy.question = e.target.value;
+                                                                setReportData({...reportData, recommendations: recs});
+                                                            }}
+                                                            class="w-full bg-white p-2 border border-slate-200 rounded italic text-slate-800 font-semibold leading-relaxed no-print"
+                                                        ></textarea>
+                                                        <div class="print-only hidden bg-slate-50 p-2.5 rounded border border-slate-200 italic text-slate-800 font-semibold leading-relaxed">
+                                                            {reportData.recommendations.literacy.question}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    
+                                    {/* Қолтаңба мен мөр симуляциясы (Тек қағазға басып шығарған кезде көрінеді) */}
+                                    <div class="print-only hidden mt-16 grid grid-cols-2 text-[10px]">
+                                        <div>
+                                            <p class="font-bold">Сарапшы (Әдіскер):</p>
+                                            <p class="mt-8 border-b border-slate-400 w-48"></p>
+                                            <p class="text-slate-500 mt-1">{expertName}</p>
+                                        </div>
+                                        <div class="text-right flex flex-col items-end">
+                                            <p class="font-bold">Талдау нәтижесімен таныстым (Мұғалім):</p>
+                                            <p class="mt-8 border-b border-slate-400 w-48"></p>
+                                            <p class="text-slate-500 mt-1">{reportData.teacherName || "__________________"}</p>
+                                        </div>
+                                    </div>
+
+                                </div>
+                            )}
+
+                        </section>
+
+                    </main>
+
+                    {/* Төменгі деректеме */}
+                    <footer class="bg-slate-900 text-slate-500 py-6 text-center text-xs mt-12 border-t border-slate-800 no-print">
+                        <div class="max-w-7xl mx-auto px-4">
+                            <p>© 2026 AI-Әдіскер. Барлық құқықтар қорғалған. ҚР МЖМБС стандарттарына сәйкес дайындалған.</p>
+                            <p class="mt-1 text-slate-600">Құжат форматы: МЕМЛЕКЕТТІК СТАНДАРТҚА СӘЙКЕС ҚМЖ ТАЛДАУ ҮЛГІСІ</p>
+                        </div>
+                    </footer>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
